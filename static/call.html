@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Kite Harbour front desk (demo)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header><b>Kite Harbour Study Abroad</b><span>Made-up agency, demo of an AI front desk</span></header>
+<main class="two">
+<section>
+<h1>Call in Urdu, Punjabi, Hindi or English</h1>
+<p>The assistant answers, asks what the student wants, spells the name back and books a call with a counsellor. It is set up never to promise a visa.</p>
+<button id="call">Start the call</button>
+<div id="state" role="status"></div>
+<div id="level" aria-hidden="true"><i></i></div>
+<form id="type"><input id="say" maxlength="300" aria-label="Type instead of speaking" placeholder="No microphone? Type here" disabled><button disabled>Send</button></form>
+<p class="soft" style="margin-top:22px">Use a made-up name and made-up details. Your voice goes to Google's Gemini service, which gives the answers.</p>
+</section>
+<section class="card" aria-label="What the counsellor gets">
+<div class="head"><h2>What the counsellor gets</h2><span id="badge" class="badge">No call yet</span></div>
+<dl id="record"></dl>
+<div id="summary" class="sum" hidden></div>
+</section>
+</main>
+<script type="module">
+import {FIELDS, show} from '/static/fields.js'
+const $ = id => document.getElementById(id)
+const box = $('record'), cells = {}
+for (const [key, label] of Object.entries(FIELDS)) {
+  const dt = document.createElement('dt'), dd = document.createElement('dd')
+  dt.textContent = label; dd.className = 'wait'; dd.textContent = '\u2013'
+  box.append(dt, dd); cells[key] = dd
+}
+let ws, ctx, mic, playing = new Set(), next = 0, on = false
+const state = t => $('state').textContent = t
+function fill(r) {
+  for (const key in FIELDS) {
+    const text = show(key, r[key]) || '\u2013', dd = cells[key]
+    if (dd.textContent === text) continue
+    dd.textContent = text; dd.className = ''; void dd.offsetWidth; dd.className = r[key] ? 'new' : 'wait'
+  }
+  $('badge').textContent = r.confirmed ? 'Confirmed by the caller' : 'Listening'
+  $('badge').classList.toggle('ok', !!r.confirmed)
+  $('summary').hidden = !r.summary; $('summary').textContent = r.summary || ''
+}
+function play(buffer) {
+  const pcm = new Int16Array(buffer), sound = ctx.createBuffer(1, pcm.length, 24000), ch = sound.getChannelData(0)
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768
+  const node = ctx.createBufferSource()
+  node.buffer = sound; node.connect(ctx.destination)
+  next = Math.max(next, ctx.currentTime + .06); node.start(next); next += sound.duration
+  playing.add(node); state('The assistant is speaking')
+  node.onended = () => { playing.delete(node); if (on && !playing.size) state('Your turn') }
+}
+function quiet() { for (const n of playing) { n.onended = null; n.stop() } playing.clear(); next = 0; if (on) state('Your turn') }
+function level(buffer) {
+  const pcm = new Int16Array(buffer); let max = 0
+  for (const x of pcm) max = Math.max(max, Math.abs(x))
+  $('level').firstElementChild.style.transform = `scaleX(${Math.min(1, max / 20000)})`
+}
+function buttons() {
+  $('call').textContent = on ? 'Hang up' : 'Start the call'; $('call').classList.toggle('on', on)
+  for (const e of $('type').elements) e.disabled = !on
+}
+function finish(text) {
+  if (!on) return
+  on = false; buttons(); state(text)
+  mic?.getTracks().forEach(t => t.stop()); mic = null
+  level(new ArrayBuffer(0))
+  const last = ctx, rest = Math.max(0, next - ctx.currentTime)     // let the goodbye play to its end
+  setTimeout(() => last.close(), rest * 1000 + 300)
+}
+async function start() {
+  on = true; buttons(); fill({}); $('badge').textContent = 'Calling'; state('Calling'); next = 0
+  ctx = new AudioContext()
+  let hint = ''
+  try { mic = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}}) }
+  catch { hint = 'No microphone. You can type below.' }
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/call`)
+  ws.binaryType = 'arraybuffer'
+  let ended = 'The call was cut off. Please try again.'
+  ws.onmessage = async ({data}) => {
+    if (typeof data !== 'string') return play(data)
+    const m = JSON.parse(data)
+    if (m.type === 'ready') {
+      state(hint || 'Connected')
+      if (mic) {
+        await ctx.audioWorklet.addModule('/static/mic.js')
+        const node = new AudioWorkletNode(ctx, 'mic', {numberOfOutputs: 0})
+        node.port.onmessage = e => { if (ws.readyState === 1) ws.send(e.data); level(e.data) }
+        ctx.createMediaStreamSource(mic).connect(node)
+      }
+    }
+    if (m.type === 'record') fill(m.record)
+    if (m.type === 'stop') quiet()
+    if (m.type === 'busy') ended = 'All lines are busy. Please try again in a few minutes.'
+    if (m.type === 'ended') {
+      fill(m.record)
+      if (!m.record.confirmed) $('badge').textContent = 'Not finished, call back'
+      ended = {finished: 'The call is over. The enquiry is saved.', 'time limit': 'The call reached its time limit.', 'technical problem': 'The voice service is not available right now. Please try again in a few minutes.'}[m.reason] || 'The call is over.'
+    }
+  }
+  ws.onclose = () => finish(ended)
+}
+$('call').onclick = () => {
+  if (!on) return start()
+  quiet(); if (ws?.readyState === 1) ws.send('{"type":"hangup"}'); else ws?.close()
+}
+$('type').onsubmit = e => {
+  e.preventDefault()
+  const text = $('say').value.trim()
+  if (text && ws?.readyState === 1) { quiet(); ws.send(JSON.stringify({type: 'say', text})); $('say').value = ''; state('The assistant is thinking') }
+}
+</script>
+</body>
+</html>

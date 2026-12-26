@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Enquiries, Kite Harbour</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header><b>Enquiries</b><span>Kite Harbour Study Abroad, for counsellors</span></header>
+<main><p id="none" class="soft" hidden>No calls yet.</p><div id="list"></div></main>
+<script type="module">
+import {FIELDS, show} from '/static/fields.js'
+const make = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e }
+async function load() {
+  const rows = await (await fetch('/api/enquiries')).json()
+  document.getElementById('none').hidden = rows.length > 0
+  document.getElementById('list').replaceChildren(...rows.map(r => {
+    const item = make('article', '', 'card item'), head = make('div', '', 'head'), dl = make('dl')
+    head.append(make('h2', r.name || 'Name not given'), make('span', r.confirmed ? 'Confirmed by the caller' : 'Not finished, call back', 'badge' + (r.confirmed ? ' ok' : '')))
+    for (const [key, label] of Object.entries(FIELDS)) if (key !== 'name' && r[key]) dl.append(make('dt', label), make('dd', show(key, r[key])))
+    item.append(head, make('div', `Called ${show('callback_at', r.at)}, ${Math.max(1, Math.round(r.seconds / 60))} min`, 'soft'))
+    if (r.summary) item.append(make('div', r.summary, 'sum'))
+    item.append(dl)
+    return item
+  }))
+}
+load(); setInterval(load, 10000)
+</script>
+</body>
+</html>
